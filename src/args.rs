@@ -18,6 +18,10 @@ pub struct Args {
     #[arg(short = 's', long)]
     pub stopwatch: bool,
 
+    /// Activate Clock mode (displays current local time)
+    #[arg(short = 'c', long)]
+    pub clock: bool,
+
     /// Custom Pomodoro work session duration (e.g., 25m)
     #[arg(short = 'W', long)]
     pub work: Option<String>,
@@ -41,4 +45,20 @@ pub struct Args {
     /// Internal flag: activates the TUI mode
     #[arg(long, hide = true)]
     pub ghost_mode: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_clock_flags() {
+        let long = Args::try_parse_from(["phantimer", "--clock"]).unwrap();
+        assert!(long.clock);
+        assert!(!long.stopwatch);
+        assert!(!long.pomodoro);
+
+        let short = Args::try_parse_from(["phantimer", "-c"]).unwrap();
+        assert!(short.clock);
+    }
 }

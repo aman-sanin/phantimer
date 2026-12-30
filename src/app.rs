@@ -45,6 +45,7 @@ pub struct TimerState {
     pub is_paused: bool,
     pub is_pomodoro: bool,
     pub is_stopwatch: bool,
+    pub is_clock: bool,
     pub is_done: bool,
     pub current_stage: Option<PomoStage>,
     pub current_round: u32,
@@ -57,6 +58,7 @@ pub fn run(
     time_str: Option<&str>,
     is_pomodoro: bool,
     is_stopwatch: bool,
+    is_clock: bool,
     work_dur: Option<String>,
     short_dur: Option<String>,
     long_dur: Option<String>,
@@ -112,12 +114,30 @@ pub fn run(
             is_paused: false,
             is_pomodoro: true,
             is_stopwatch: false,
+            is_clock: false,
             is_done: false,
             current_stage: Some(stage),
             current_round: 1,
             total_rounds: r,
             long_break_interval: i,
             message: None,
+        }
+    } else if is_clock {
+        TimerState {
+            title: "Clock".to_string(),
+            remaining_secs: 0,
+            total_secs: 0,
+            elapsed_secs: 0,
+            is_paused: false,
+            is_pomodoro: false,
+            is_stopwatch: false,
+            is_clock: true,
+            is_done: false,
+            current_stage: None,
+            current_round: 0,
+            total_rounds: 0,
+            long_break_interval: 0,
+            message: Some(ui::current_local_date_str()),
         }
     } else if is_stopwatch {
         TimerState {
@@ -128,6 +148,7 @@ pub fn run(
             is_paused: false,
             is_pomodoro: false,
             is_stopwatch: true,
+            is_clock: false,
             is_done: false,
             current_stage: None,
             current_round: 0,
@@ -145,6 +166,7 @@ pub fn run(
             is_paused: false,
             is_pomodoro: false,
             is_stopwatch: false,
+            is_clock: false,
             is_done: false,
             current_stage: None,
             current_round: 0,
@@ -181,7 +203,7 @@ pub fn run(
                     KeyCode::Char('q') | KeyCode::Esc => {
                         break;
                     }
-                    KeyCode::Char(' ') => {
+                    KeyCode::Char(' ') if !state.is_clock => {
                         // Toggle Pause
                         state.is_paused = !state.is_paused;
                         state.message = if state.is_paused {
@@ -191,7 +213,7 @@ pub fn run(
                         };
                         last_second_tick = Instant::now();
                     }
-                    KeyCode::Char('R') => {
+                    KeyCode::Char('R') if !state.is_clock => {
                         // Reset current timer/stage/stopwatch
                         if state.is_stopwatch {
                             state.elapsed_secs = 0;
@@ -210,12 +232,15 @@ pub fn run(
         }
 
         if last_tick.elapsed() >= tick_rate {
+            if state.is_clock {
+                state.message = Some(ui::current_local_date_str());
+            }
             last_tick = Instant::now();
         }
 
         // Precise 1-second ticks
         if last_second_tick.elapsed() >= Duration::from_secs(1) {
-            if !state.is_paused {
+            if !state.is_paused && !state.is_clock {
                 if state.is_stopwatch {
                     state.elapsed_secs = state.elapsed_secs.saturating_add(1);
                 } else if state.remaining_secs > 0 {
@@ -226,7 +251,7 @@ pub fn run(
         }
 
         // Handle Stage Completion / Timer Finish
-        if !state.is_stopwatch && state.remaining_secs == 0 {
+        if !state.is_stopwatch && !state.is_clock && state.remaining_secs == 0 {
             if state.is_pomodoro {
                 if let Some(current) = state.current_stage {
                     let durs = pomo_durs.unwrap().0;

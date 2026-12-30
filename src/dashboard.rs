@@ -1,19 +1,20 @@
 use anyhow::Result;
 use crossterm::{
-    event::{self, Event, KeyCode},
+    event::{self, Event, KeyCode, KeyModifiers},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{prelude::*, widgets::*};
 use std::{io::stdout, time::Duration};
 
-use crate::window;
+use crate::{ui as timer_ui, window};
 
 #[derive(PartialEq)]
 enum Focus {
     Input,
     Presets,
     Stopwatch,
+    Clock,
     Pomodoro,
 }
 
@@ -56,6 +57,7 @@ struct DashboardApp {
     presets: Vec<(String, String)>,
     selected_preset: usize,
     focus: Focus,
+    ghost_mode: bool,
     pomo_field: PomoField,
     pomo_work: String,
     pomo_short: String,
@@ -99,6 +101,7 @@ impl DashboardApp {
             presets,
             selected_preset: 0,
             focus: Focus::Input,
+            ghost_mode: true,
             pomo_field: PomoField::Work,
             pomo_work: w,
             pomo_short: s,
@@ -121,6 +124,53 @@ impl DashboardApp {
     }
 }
 
+fn launch(
+    ghost_mode: bool,
+    time: Option<&str>,
+    is_pomodoro: bool,
+    is_stopwatch: bool,
+    is_clock: bool,
+    work: Option<&str>,
+    short_break: Option<&str>,
+    long_break: Option<&str>,
+    rounds: Option<u32>,
+    interval: Option<u32>,
+    config: &crate::config::Config,
+) -> Result<()> {
+    disable_raw_mode()?;
+    execute!(std::io::stdout(), LeaveAlternateScreen)?;
+    if ghost_mode {
+        let term = window::detect_terminal(None, config);
+        window::spawn_ghost_window(
+            &term,
+            time,
+            is_pomodoro,
+            is_stopwatch,
+            is_clock,
+            work,
+            short_break,
+            long_break,
+            rounds,
+            interval,
+            config,
+        );
+        Ok(())
+    } else {
+        crate::app::run(
+            time,
+            is_pomodoro,
+            is_stopwatch,
+            is_clock,
+            work.map(str::to_string),
+            short_break.map(str::to_string),
+            long_break.map(str::to_string),
+            rounds,
+            interval,
+            config,
+        )
+    }
+}
+
 pub fn run(config: &crate::config::Config) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = stdout();
@@ -135,17 +185,22 @@ pub fn run(config: &crate::config::Config) -> Result<()> {
 
         if event::poll(Duration::from_millis(250))? {
             if let Event::Key(key) = event::read()? {
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('g') | KeyCode::Char('G'))
+                {
+                    app.ghost_mode = !app.ghost_mode;
+                    continue;
+                }
+
                 match app.focus {
                     // --- MODE A: INPUT BOX ---
                     Focus::Input => match key.code {
                         KeyCode::Enter => {
                             if !app.input_text.is_empty() {
-                                disable_raw_mode()?;
-                                execute!(std::io::stdout(), LeaveAlternateScreen)?;
-                                let term = window::detect_terminal(None, config);
-                                window::spawn_ghost_window(
-                                    &term,
+                                return launch(
+                                    app.ghost_mode,
                                     Some(&app.input_text),
+                                    false,
                                     false,
                                     false,
                                     None,
@@ -155,7 +210,6 @@ pub fn run(config: &crate::config::Config) -> Result<()> {
                                     None,
                                     config,
                                 );
-                                return Ok(());
                             }
                         }
                         KeyCode::Char(c) => app.input_text.push(c),
@@ -173,19 +227,18 @@ pub fn run(config: &crate::config::Config) -> Result<()> {
                         KeyCode::Down | KeyCode::Char('j') => app.next_preset(),
                         KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => app.focus = Focus::Stopwatch,
                         KeyCode::BackTab => app.focus = Focus::Input,
+                        KeyCode::Char('g') | KeyCode::Char('G') => app.ghost_mode = !app.ghost_mode,
                         KeyCode::Enter => {
                             let name = &app.presets[app.selected_preset].0;
                             let duration = &app.presets[app.selected_preset].1;
                             let is_pomo = name == "Pomodoro";
-                            disable_raw_mode()?;
-                            execute!(std::io::stdout(), LeaveAlternateScreen)?;
-                            let term = window::detect_terminal(None, config);
                             let r = config.pomodoro.as_ref().and_then(|p| p.rounds);
                             let i = config.pomodoro.as_ref().and_then(|p| p.long_break_interval);
-                            window::spawn_ghost_window(
-                                &term,
+                            return launch(
+                                app.ghost_mode,
                                 if is_pomo { None } else { Some(duration) },
                                 is_pomo,
+                                false,
                                 false,
                                 None,
                                 None,
@@ -194,21 +247,44 @@ pub fn run(config: &crate::config::Config) -> Result<()> {
                                 i,
                                 config,
                             );
-                            return Ok(());
                         }
                         KeyCode::Esc | KeyCode::Char('q') => break,
                         _ => {}
                     },
 
-                    // --- MODE C: STOPWATCH COLUMN ---
+                    // --- MODE C: STOPWATCH PANEL ---
                     Focus::Stopwatch => match key.code {
                         KeyCode::Enter => {
-                            disable_raw_mode()?;
-                            execute!(std::io::stdout(), LeaveAlternateScreen)?;
-                            let term = window::detect_terminal(None, config);
-                            window::spawn_ghost_window(
-                                &term,
+                            return launch(
+                                app.ghost_mode,
                                 None,
+                                false,
+                                true,
+                                false,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                config,
+                            );
+                        }
+                        KeyCode::Char('g') | KeyCode::Char('G') => app.ghost_mode = !app.ghost_mode,
+                        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => app.focus = Focus::Clock,
+                        KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => app.focus = Focus::Presets,
+                        KeyCode::Right | KeyCode::Char('l') => app.focus = Focus::Pomodoro,
+                        KeyCode::Up | KeyCode::Char('k') => app.focus = Focus::Input,
+                        KeyCode::Esc | KeyCode::Char('q') => break,
+                        _ => {}
+                    },
+
+                    // --- MODE D: CLOCK PANEL ---
+                    Focus::Clock => match key.code {
+                        KeyCode::Enter => {
+                            return launch(
+                                app.ghost_mode,
+                                None,
+                                false,
                                 false,
                                 true,
                                 None,
@@ -218,30 +294,28 @@ pub fn run(config: &crate::config::Config) -> Result<()> {
                                 None,
                                 config,
                             );
-                            return Ok(());
                         }
-                        KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => app.focus = Focus::Presets,
+                        KeyCode::Char('g') | KeyCode::Char('G') => app.ghost_mode = !app.ghost_mode,
+                        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => app.focus = Focus::Stopwatch,
+                        KeyCode::Left | KeyCode::Char('h') => app.focus = Focus::Presets,
                         KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => app.focus = Focus::Pomodoro,
-                        KeyCode::Up => app.focus = Focus::Input,
                         KeyCode::Esc | KeyCode::Char('q') => break,
                         _ => {}
                     },
 
-                    // --- MODE D: POMODORO COLUMN ---
+                    // --- MODE E: POMODORO COLUMN ---
                     Focus::Pomodoro => match key.code {
                         KeyCode::Up | KeyCode::Char('k') => app.pomo_field = app.pomo_field.prev(),
                         KeyCode::Down | KeyCode::Char('j') => app.pomo_field = app.pomo_field.next(),
                         KeyCode::Left | KeyCode::Char('h') => app.focus = Focus::Stopwatch,
                         KeyCode::Enter => {
-                            disable_raw_mode()?;
-                            execute!(std::io::stdout(), LeaveAlternateScreen)?;
-                            let term = window::detect_terminal(None, config);
                             let rounds: Option<u32> = app.pomo_rounds.parse().ok();
                             let interval: Option<u32> = app.pomo_interval.parse().ok();
-                            window::spawn_ghost_window(
-                                &term,
+                            return launch(
+                                app.ghost_mode,
                                 None,
                                 true,
+                                false,
                                 false,
                                 Some(&app.pomo_work),
                                 Some(&app.pomo_short),
@@ -250,11 +324,10 @@ pub fn run(config: &crate::config::Config) -> Result<()> {
                                 interval,
                                 config,
                             );
-                            return Ok(());
                         }
                         KeyCode::Esc | KeyCode::Char('q') => break,
                         KeyCode::Tab => app.focus = Focus::Input,
-                        KeyCode::BackTab => app.focus = Focus::Stopwatch,
+                        KeyCode::BackTab => app.focus = Focus::Clock,
                         KeyCode::Char(c) => {
                             match app.pomo_field {
                                 PomoField::Work => app.pomo_work.push(c),
@@ -309,15 +382,114 @@ fn ui(f: &mut Frame, app: &mut DashboardApp) {
         .split(area);
 
     // --- 1. HEADER ---
-    let title = Paragraph::new("PHANTIMER")
-        .style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
-        .alignment(Alignment::Center)
-        .block(Block::default().borders(Borders::ALL));
-    f.render_widget(title, chunks[0]);
+    let now_time = timer_ui::current_local_time_str();
+    let now_date = timer_ui::current_local_date_str();
+    let header_block = Block::default().borders(Borders::ALL);
+    let header_inner = header_block.inner(chunks[0]);
+    f.render_widget(header_block, chunks[0]);
+
+    let ghost_badge = if app.ghost_mode {
+        Line::from(vec![
+            Span::styled(
+                " Ghost: ON ",
+                Style::default()
+                    .bg(Color::Cyan)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" [Ctrl+G]", Style::default().fg(Color::DarkGray)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(
+                " Ghost: OFF ",
+                Style::default()
+                    .bg(Color::Yellow)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" [Ctrl+G]", Style::default().fg(Color::DarkGray)),
+        ])
+    };
+
+    if header_inner.width >= 52 {
+        let header_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(22), // Ghost mode toggle
+                Constraint::Min(0),     // Title
+                Constraint::Length(22), // Live clock
+            ])
+            .split(header_inner);
+
+        f.render_widget(Paragraph::new(ghost_badge), header_cols[0]);
+        f.render_widget(
+            Paragraph::new("PHANTIMER")
+                .style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Center),
+            header_cols[1],
+        );
+        f.render_widget(
+            Paragraph::new(now_time.as_str())
+                .style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Right),
+            header_cols[2],
+        );
+    } else {
+        let compact_ghost = if app.ghost_mode {
+            Span::styled(
+                "G:ON",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled(
+                "G:OFF",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+        };
+        let header_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(6),
+                Constraint::Min(0),
+                Constraint::Length(9),
+            ])
+            .split(header_inner);
+
+        f.render_widget(Paragraph::new(compact_ghost), header_cols[0]);
+        f.render_widget(
+            Paragraph::new("PHANTIMER")
+                .style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Center),
+            header_cols[1],
+        );
+        f.render_widget(
+            Paragraph::new(now_time.as_str())
+                .style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Right),
+            header_cols[2],
+        );
+    }
 
     // --- 2. INPUT BOX ---
     let input_style = match app.focus {
@@ -339,16 +511,23 @@ fn ui(f: &mut Frame, app: &mut DashboardApp) {
     f.render_widget(input, chunks[1]);
 
     // --- 3. MIDDLE AREA (Dynamically divided according to size) ---
-    let (presets_area, stopwatch_area, pomodoro_area) = if area.width >= 72 {
+    let (presets_area, stopwatch_area, clock_area, pomodoro_area) = if area.width >= 72 {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Percentage(28), // Presets
-                Constraint::Percentage(34), // Stopwatch
+                Constraint::Percentage(34), // Stopwatch + Clock
                 Constraint::Percentage(38), // Custom Pomodoro
             ])
             .split(chunks[2]);
-        (cols[0], cols[1], cols[2])
+        let mid_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Percentage(50), // Stopwatch
+                Constraint::Percentage(50), // Clock
+            ])
+            .split(cols[1]);
+        (cols[0], mid_rows[0], mid_rows[1], cols[2])
     } else {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
@@ -359,16 +538,17 @@ fn ui(f: &mut Frame, app: &mut DashboardApp) {
             .split(chunks[2]);
 
         let presets_count = app.presets.len() as u16;
-        let presets_h = (presets_count + 2).min(chunks[2].height / 2);
+        let presets_h = (presets_count + 2).min(chunks[2].height / 3);
         let left_rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(presets_h),
-                Constraint::Min(6),
+                Constraint::Fill(1),
+                Constraint::Fill(1),
             ])
             .split(cols[0]);
 
-        (left_rows[0], left_rows[1], cols[1])
+        (left_rows[0], left_rows[1], left_rows[2], cols[1])
     };
 
     // --- PRESETS LIST ---
@@ -479,6 +659,87 @@ fn ui(f: &mut Frame, app: &mut DashboardApp) {
         f.render_widget(sw_button, sw_layout[2]);
     }
 
+    // --- CLOCK PANEL ---
+    let clock_style = match app.focus {
+        Focus::Clock => Style::default().fg(Color::Cyan),
+        _ => Style::default().fg(Color::DarkGray),
+    };
+
+    let clock_block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Clock ")
+        .border_style(clock_style);
+
+    let clock_inner_area = clock_block.inner(clock_area);
+    f.render_widget(clock_block, clock_area);
+
+    let clock_btn_field_style = if app.focus == Focus::Clock {
+        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let clock_btn_style = if app.focus == Focus::Clock {
+        Style::default().bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+
+    let clock_button = Paragraph::new(" [ Start Clock ] ")
+        .alignment(Alignment::Center)
+        .style(clock_btn_style)
+        .block(Block::default().borders(Borders::ALL).border_style(clock_btn_field_style));
+
+    if clock_inner_area.height >= 6 {
+        let clock_layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), // Current time
+                Constraint::Length(1), // Current date
+                Constraint::Min(0),    // Flexible Spacer
+                Constraint::Length(3), // Start Button
+            ])
+            .split(clock_inner_area);
+
+        f.render_widget(
+            Paragraph::new(now_time.as_str())
+                .style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Center),
+            clock_layout[0],
+        );
+        f.render_widget(
+            Paragraph::new(now_date.as_str())
+                .style(Style::default().fg(Color::DarkGray))
+                .alignment(Alignment::Center),
+            clock_layout[1],
+        );
+        f.render_widget(clock_button, clock_layout[3]);
+    } else {
+        let clock_layout = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), // Current time
+                Constraint::Min(0),    // Spacer
+                Constraint::Length(3), // Start Button
+            ])
+            .split(clock_inner_area);
+
+        f.render_widget(
+            Paragraph::new(now_time.as_str())
+                .style(
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Center),
+            clock_layout[0],
+        );
+        f.render_widget(clock_button, clock_layout[2]);
+    }
+
     // --- CUSTOM POMODORO PANEL ---
     let pomo_style = match app.focus {
         Focus::Pomodoro => Style::default().fg(Color::Cyan),
@@ -544,12 +805,13 @@ fn ui(f: &mut Frame, app: &mut DashboardApp) {
 
     // --- 4. FOOTER ---
     let help_text = match app.focus {
-        Focus::Input => "Type duration (e.g. 10m) • <Enter> Start • <Tab> Presets",
-        Focus::Presets => "↑/↓ Navigate • <Enter> Select • ←/→ Switch Column • <Tab> Stopwatch",
-        Focus::Stopwatch => "<Enter> Start Stopwatch • ←/→ Switch Column • <Tab> Pomodoro",
+        Focus::Input => "Type duration • <Enter> Start • <Ctrl+G> Ghost • <Tab> Presets",
+        Focus::Presets => "↑/↓ Nav • <Enter> Select • ←/→ Col • [g] Ghost • <Tab> Stopwatch",
+        Focus::Stopwatch => "<Enter> Start • ↓ Clock • ←/→ Col • [g] Ghost • <Tab> Clock",
+        Focus::Clock => "<Enter> Start Clock • ↑ Stopwatch • ←/→ Col • [g] Ghost • <Tab> Pomodoro",
         Focus::Pomodoro => match app.pomo_field {
-            PomoField::StartButton => "↑/↓ Navigate • <Enter> Start Pomodoro • ←/→ Switch Column • <Tab> Input",
-            _ => "Type value (e.g. 25m / 4) • <Enter> Start Pomodoro • ↑/↓ Navigate • ←/→ Switch Column",
+            PomoField::StartButton => "↑/↓ Nav • <Enter> Start • <Ctrl+G> Ghost • <Tab> Input",
+            _ => "Type value • <Enter> Start • ↑/↓ Nav • <Ctrl+G> Ghost",
         }
     };
     let footer = Paragraph::new(help_text).style(Style::default().fg(Color::DarkGray));

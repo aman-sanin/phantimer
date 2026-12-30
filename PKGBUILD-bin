@@ -1,0 +1,29 @@
+# Maintainer: aman-sanin <amansaninkmct@gmail.com>
+pkgname=phantimer-bin
+_pkgname=phantimer
+pkgver=0.1.5
+pkgrel=1
+pkgdesc="A ghost timer window spawner for Hyprland (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/aman-sanin/phantimer"
+license=('MIT')
+depends=('hyprland')
+optdepends=('foot: The default terminal emulator used')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+options=('!debug' '!strip')
+noextract=("$_pkgname-$pkgver")
+source=(
+  "$_pkgname-$pkgver::$url/releases/download/v$pkgver/$_pkgname"
+  "$_pkgname-$pkgver-LICENSE::https://raw.githubusercontent.com/aman-sanin/phantimer/v$pkgver/LICENSE"
+)
+sha256sums=('SKIP'
+            'SKIP')
+
+package() {
+  # Install the prebuilt binary
+  install -Dm755 "$_pkgname-$pkgver" "$pkgdir/usr/bin/$_pkgname"
+
+  # Install the license (Required by Arch policy)
+  install -Dm644 "$_pkgname-$pkgver-LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

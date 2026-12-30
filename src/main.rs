@@ -18,6 +18,7 @@ fn main() -> Result<()> {
             args.time.as_deref(),
             args.pomodoro,
             args.stopwatch,
+            args.clock,
             args.work,
             args.short_break,
             args.long_break,
@@ -27,12 +28,27 @@ fn main() -> Result<()> {
         )?;
     } else {
         let term_name = window::detect_terminal(args.terminal, &config);
-        if args.stopwatch {
+        if args.clock {
+            window::spawn_ghost_window(
+                &term_name,
+                None,
+                false,
+                false,
+                true,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &config,
+            );
+        } else if args.stopwatch {
             window::spawn_ghost_window(
                 &term_name,
                 None,
                 false,
                 true,
+                false,
                 None,
                 None,
                 None,
@@ -44,6 +60,7 @@ fn main() -> Result<()> {
             window::spawn_ghost_window(
                 &term_name,
                 Some(t),
+                false,
                 false,
                 false,
                 None,
@@ -58,6 +75,7 @@ fn main() -> Result<()> {
                 &term_name,
                 None,
                 true,
+                false,
                 false,
                 args.work.as_deref(),
                 args.short_break.as_deref(),

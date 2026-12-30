@@ -1,28 +1,149 @@
-name: Publish to AUR
+name: Release and Publish to AUR
 
 on:
   push:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
-  aur-publish:
+  build-and-release:
+    name: Build binary & create GitHub Release
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      bin_sha256: ${{ steps.build.outputs.bin_sha256 }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Fix the "dubious ownership" Git error (critical!)
-      - name: Fix Git safe directory
-        run: git config --global --add safe.directory '*'
+      - name: Extract version from tag
+        id: meta
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          CARGO_VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "$CARGO_VERSION" != "$VERSION" ]; then
+            echo "::warning::Tag version (${VERSION}) differs from Cargo.toml version (${CARGO_VERSION})"
+          fi
 
-      # Deploy to AUR using the official action
-      - name: Publish to AUR
-        uses: anas-elgarhy/aur-release-action@v3.8
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          package_name: phantimer
-          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          git_username: "aman-sanin"
-          git_email: "amansaninkmct@gmail.com"
-          commit_message: "Update to version %VERSION%"
+          targets: x86_64-unknown-linux-musl
+
+      - name: Run tests
+        run: cargo test --locked --all-features
+
+      - name: Build static release binary
+        id: build
+        run: |
+          cargo build --locked --release --all-features --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/phantimer ./phantimer
+          strip ./phantimer
+          chmod +x ./phantimer
+          BIN_SHA256="$(sha256sum ./phantimer | awk '{print $1}')"
+          echo "bin_sha256=${BIN_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Built phantimer (sha256: ${BIN_SHA256})"
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: phantimer
+          generate_release_notes: true
+
+  publish-aur:
+    name: Publish ${{ matrix.package }} to AUR
+    needs: build-and-release
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: phantimer
+            pkgbuild: PKGBUILD
+          - package: phantimer-bin
+            pkgbuild: PKGBUILD-bin
+    env:
+      PACKAGE_NAME: ${{ matrix.package }}
+      PKGBUILD_FILE: ${{ matrix.pkgbuild }}
+      VERSION: ${{ needs.build-and-release.outputs.version }}
+      BIN_SHA256: ${{ needs.build-and-release.outputs.bin_sha256 }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Install required packages
+        run: pacman -Syu --noconfirm git openssh pacman-contrib
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Prepare AUR package and publish
+        run: |
+          set -euo pipefail
+
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::error::AUR_SSH_PRIVATE_KEY secret is empty or not configured"
+            exit 1
+          fi
+
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          # Set up non-root builder user for makepkg / updpkgsums
+          useradd -m builder
+          WORK_DIR="/tmp/pkg-${PACKAGE_NAME}"
+          AUR_DIR="/tmp/aur-${PACKAGE_NAME}"
+          mkdir -p "$WORK_DIR"
+          cp "${GITHUB_WORKSPACE}/${PKGBUILD_FILE}" "${WORK_DIR}/PKGBUILD"
+
+          # Update pkgver and reset pkgrel from the pushed tag
+          sed -i "s/^pkgver=.*/pkgver=${VERSION}/" "${WORK_DIR}/PKGBUILD"
+          sed -i "s/^pkgrel=.*/pkgrel=1/" "${WORK_DIR}/PKGBUILD"
+
+          chown -R builder:builder "$WORK_DIR"
+
+          # Update checksums against the live release assets and generate .SRCINFO
+          su - builder -c "cd '${WORK_DIR}' && updpkgsums && makepkg --printsrcinfo > .SRCINFO"
+
+          # Verify uploaded binary checksum and packaging for phantimer-bin
+          if [ "$PACKAGE_NAME" = "phantimer-bin" ]; then
+            ACTUAL_BIN_SHA256="$(grep -m1 '^[[:space:]]*sha256sums = ' "${WORK_DIR}/.SRCINFO" | awk '{print $3}')"
+            if [ "$ACTUAL_BIN_SHA256" != "$BIN_SHA256" ]; then
+              echo "::error::Uploaded release binary checksum (${ACTUAL_BIN_SHA256}) does not match built binary (${BIN_SHA256})"
+              exit 1
+            fi
+            su - builder -c "cd '${WORK_DIR}' && makepkg --nodeps --noconfirm"
+          fi
+
+          # Configure SSH for AUR (supports both standard multiline and underscore-encoded secrets)
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          if [[ "$AUR_SSH_PRIVATE_KEY" != *$'\n'* && "$AUR_SSH_PRIVATE_KEY" == *"_"* ]]; then
+            printf '%b\n' "${AUR_SSH_PRIVATE_KEY//_/\\n}" > ~/.ssh/aur
+          else
+            printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          fi
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          git config --global user.name "aman-sanin"
+          git config --global user.email "amansaninkmct@gmail.com"
+          git config --global init.defaultBranch master
+
+          git clone "ssh://aur@aur.archlinux.org/${PACKAGE_NAME}.git" "$AUR_DIR"
+          cp -f "${WORK_DIR}/PKGBUILD" "${WORK_DIR}/.SRCINFO" "$AUR_DIR/"
+
+          cd "$AUR_DIR"
+          if git diff --quiet && git diff --cached --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+            echo "No changes to publish for ${PACKAGE_NAME} (${VERSION})"
+            exit 0
+          fi
+
+          git add PKGBUILD .SRCINFO
+          git commit -m "Update to version ${VERSION}"
+          git push origin master

@@ -13,7 +13,8 @@
 
 ## ✨ Features
 
-- **👻 Ghost Mode:** Automatically floats, pins, and removes borders from the timer window.
+- **👻 Ghost Mode:** Automatically floats, pins, and removes borders from the timer window. Toggle it right from the dashboard (`Ctrl+G` or `g`) to run inline in the current terminal instead.
+- **🕐 Live Clock:** Displays the current local time in the dashboard header and includes a dedicated Clock mode (`phantimer --clock`).
 - **🍅 Pomodoro Session Builder:** Fully custom Pomodoro set controller. Configure total rounds and long break frequency (e.g. every 2 or 3 rounds) directly from the dashboard or CLI.
 - **📍 Smart Positioning:** Snaps perfectly to the top-right corner of your active monitor (using `monitor_w` logic).
 - **🌫️ Interactive Opacity:** High visibility when active (90%), fades into the background when inactive (20%).
@@ -39,7 +40,13 @@
 The recommended installation method is via the AUR:
 
 ```bash
+# Prebuilt binary (recommended, faster install)
+yay -S phantimer-bin
+# or build from source
 yay -S phantimer
+
+# With paru:
+paru -S phantimer-bin
 # or
 paru -S phantimer
 ```
